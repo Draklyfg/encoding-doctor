@@ -8,6 +8,17 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [0.1.0] - 2026-12-05
 
+### Fixed
+
+- Symbol-only strings (e.g. `☆※～△`, `℃～→％`) were "repaired"
+  into Chinese characters: the chains re-encode symbols as GBK
+  byte pairs, and very short strings carry too little context for
+  the score margin to reject the result. An evidence guard now
+  runs first — text with no letter-like characters at all (no
+  ideographs, kana, hangul or other letters, no Latin-1 garbling
+  letters) is never a repair candidate, whole-file or per-line,
+  and stays byte-identical.
+
 ### Added
 
 - `check` command: report-only diagnosis (clean / mojibake /
