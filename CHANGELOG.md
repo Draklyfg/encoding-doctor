@@ -6,6 +6,38 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/).
 
+## [0.1.1] - 2026-12-05
+
+### Fixed
+
+- Zip extraction could be escaped through a symlink: entry names
+  were sanitized, but if the destination folder already contained
+  a symlink (`link` pointing somewhere else), an entry named
+  `link/pwned.txt` was written through it, outside the
+  destination. Every target is now resolved and checked against
+  the resolved destination before anything is created or
+  written; an entry that would land outside is skipped and
+  reported instead.
+- Drive-relative path components survived sanitization: only a
+  bare `C:` was dropped, so `D:escape.txt` passed through
+  unchanged. A drive prefix is now stripped from any component
+  that carries one (`D:escape.txt` becomes `escape.txt`, and
+  `Z:..` is dropped like a plain `..`).
+- `zipfix --extract` crashed with a traceback when the
+  destination was an existing file; the `--rewrite` path could
+  leak the same kind of error. Both now report a plain error
+  and exit nonzero, like every other expected failure.
+- `repair_bytes` dropped a UTF-8 byte order mark (BOM) whenever
+  the diagnosis was clean and nothing was repaired (BOM +
+  `hello` came back as just `hello`). The BOM policy is now
+  byte-faithful in, byte-faithful out: a BOM in the input is
+  always preserved in the output, repaired or not.
+- Windows-made archives whose directory entries end in a
+  backslash (`folder\`) crashed extraction — the entry was
+  treated as a file, and writing `folder\child.txt` then
+  failed. Separators are normalized before the directory check,
+  so such archives extract into a proper folder tree.
+
 ## [0.1.0] - 2026-12-05
 
 ### Fixed
