@@ -72,6 +72,18 @@ def test_fix_clean_writes_nothing(tmp_path, capsys):
     assert not (tmp_path / "ok.fixed.txt").exists()
 
 
+@pytest.mark.parametrize("symbols", ["＃←", "☆※～△", "℃～→％"])
+def test_symbol_only_file_is_clean(tmp_path, capsys, symbols):
+    # Regression: symbol-only strings were "repaired" into Chinese
+    # characters. check must call them fine and fix must not write.
+    path = _write(tmp_path, "sym.txt", symbols.encode("utf-8"))
+    assert main(["check", str(path)]) == 0
+    assert "OK" in capsys.readouterr().out
+    assert main(["fix", str(path)]) == 0
+    assert not (tmp_path / "sym.fixed.txt").exists()
+    assert path.read_bytes() == symbols.encode("utf-8")
+
+
 def test_fix_refuses_to_overwrite_without_force(tmp_path, capsys):
     path = _write(tmp_path, "bad.txt", GARBLED.encode("utf-8"))
     _write(tmp_path, "bad.fixed.txt", b"previous work")
