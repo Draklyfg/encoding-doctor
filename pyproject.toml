@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "encoding-doctor"
-version = "0.1.0"
+version = "0.1.1"
 description = "Diagnose and repair Chinese text mojibake: garbled subtitles, novels, CSVs and zip file names, fixed locally."
 readme = "README.md"
 requires-python = ">=3.11"
