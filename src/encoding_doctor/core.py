@@ -466,9 +466,16 @@ def repair_bytes(data: bytes) -> tuple[bytes, Diagnosis]:
     uncertain and damaged inputs the decoded text is returned as-is
     (re-encoded as UTF-8). Callers should check ``diag.changed``
     before writing anything.
+
+    BOM policy: byte-faithful in, byte-faithful out. If the input
+    carries a byte order mark, the output keeps one — a UTF-8 BOM
+    is preserved whether or not anything was repaired (the text
+    is still UTF-8, so the mark still means the same thing), and
+    a UTF-16 input transcoded to UTF-8 gets a UTF-8 BOM. The CLI
+    writes exactly what this function returns, so the two agree.
     """
     diag = diagnose(data)
     out = diag.text.encode("utf-8")
-    if diag.had_bom and diag.state in ("mojibake", "legacy"):
+    if diag.had_bom:
         out = b"\xef\xbb\xbf" + out
     return out, diag
