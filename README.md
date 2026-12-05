@@ -74,6 +74,11 @@ backup is never silently overwritten). If the file turns out to
 be healthy, or no confident repair exists, `fix` writes nothing
 and tells you why.
 
+Byte-faithful in, byte-faithful out: if a file starts with a
+UTF-8 byte order mark (BOM), the output keeps it — the mark is
+part of the file, not part of the damage, and it is preserved
+whether or not anything else had to be repaired.
+
 ### Zip archives: `zipfix`
 
 Zips packed on Chinese Windows systems store entry names as GBK
@@ -87,9 +92,12 @@ encoding-doctor zipfix downloads.zip --rewrite fixed.zip
 ```
 
 Extraction sanitizes paths: an entry named `../../evil.txt` lands
-inside the target folder as `evil.txt`, never outside it.
-`--rewrite` produces a copy with proper UTF-8-flagged names and
-byte-identical contents.
+inside the target folder as `evil.txt`, never outside it. Every
+target is also resolved and checked before writing, so a symlink
+already sitting in the target folder cannot redirect a write
+outside it either — an entry that would escape is skipped and
+reported. `--rewrite` produces a copy with proper UTF-8-flagged
+names and byte-identical contents.
 
 ### Language
 
