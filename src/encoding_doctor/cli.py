@@ -142,6 +142,10 @@ MESSAGES = {
             "--rewrite OUT.zip for a fixed copy."
         ),
         "zip_extracted": "extracted {count} file(s) to {dir}",
+        "zip_skipped": (
+            "warning: skipped {name} — it would have been written "
+            "outside the destination folder."
+        ),
         "zip_rewrote": "wrote {path} with {count} file name(s) repaired",
         "zip_rewrite_same": (
             "error: the rewritten archive would overwrite the "
@@ -206,6 +210,7 @@ MESSAGES = {
             "可以按修好的名字解压，或者用 --rewrite 新包.zip 生成一个修好的压缩包。"
         ),
         "zip_extracted": "已解压 {count} 个文件到 {dir}",
+        "zip_skipped": "警告：跳过了 {name}——它会写到目标文件夹外面。",
         "zip_rewrote": "已写入 {path}，修好了 {count} 个文件名",
         "zip_rewrite_same": "错误：新压缩包会覆盖原包。给 --rewrite 换一个路径。",
     },
@@ -421,7 +426,19 @@ def _cmd_zipfix(args: argparse.Namespace, msg: dict, lang: str) -> int:
     acted = False
     if args.extract:
         dest = Path(args.extract)
-        written = zipfix.extract_archive(path, dest)
+        skipped: list[str] = []
+        try:
+            written = zipfix.extract_archive(path, dest, skipped)
+        except _zipfile.BadZipFile:
+            print(msg["not_a_zip"].format(path=path), file=sys.stderr)
+            return 2
+        except OSError as exc:
+            print(msg["write_failed"].format(
+                path=dest, reason=exc.strerror or exc), file=sys.stderr)
+            return 2
+        for name in skipped:
+            print(msg["zip_skipped"].format(name=_display(name, 80)),
+                  file=sys.stderr)
         print(msg["zip_extracted"].format(count=len(written), dir=dest))
         acted = True
     if args.rewrite:
@@ -435,6 +452,9 @@ def _cmd_zipfix(args: argparse.Namespace, msg: dict, lang: str) -> int:
             return 2
         try:
             changed = zipfix.rewrite_archive(path, out_path)
+        except _zipfile.BadZipFile:
+            print(msg["not_a_zip"].format(path=path), file=sys.stderr)
+            return 2
         except OSError as exc:
             print(msg["write_failed"].format(
                 path=out_path, reason=exc.strerror or exc), file=sys.stderr)
