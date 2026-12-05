@@ -123,6 +123,9 @@ Three rules follow from that:
    candidate is clearly better, the text is left exactly as it
    was. Clean Chinese, English, Japanese, Korean, Russian, code
    and emoji are all in the test corpus as must-not-touch cases.
+   Text with no letter-like characters at all — symbols, digits
+   and punctuation only — is never even a candidate: no accident
+   produces it, so it always stays byte-identical.
 2. **Coherent foreign documents are never "repaired" into
    Chinese.** A page of Russian can round-trip into plausible-
    looking Chinese characters through a GB18030 accident; a script
