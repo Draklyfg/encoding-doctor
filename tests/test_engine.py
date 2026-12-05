@@ -171,6 +171,54 @@ def test_repair_bytes_roundtrip():
     assert out.decode("utf-8") == original
 
 
+# -- symbol-only strings are never repair candidates -------------------
+#
+# Regression: a fuzz sweep found that short strings made only of
+# symbols (fullwidth forms, arrows, geometric shapes, unit signs)
+# were "repaired" into Chinese characters — the chains re-encode the
+# symbols as GBK byte pairs, and a two-to-four-character string has
+# too little context for the score margin to save it. But a string
+# with no letter-like characters at all carries no evidence of a
+# mis-decoding accident, so it must never be a candidate.
+
+SYMBOL_ONLY = [
+    "＃←",  # the original repro strings
+    "☆※～△",
+    "℃～→％",
+    "★☆●○■□▲△▼▽◆◇",
+    "→←↑↓↔↕↖↗↘↙",
+    "＃＠＼｜～＄％＾＆＊",
+    "℃ ℉ ° ± × ÷ √ ∞",
+    "①②③ 100% ☆",
+    "※※※",
+    "～～～",
+    "  △  123  □  ",
+    "§¶†‡•…‰",
+]
+
+
+@pytest.mark.parametrize("original", SYMBOL_ONLY)
+def test_symbol_only_strings_untouched(original):
+    diag = diagnose(original.encode("utf-8"))
+    assert diag.state == "clean"
+    assert diag.changed is False
+    assert diag.text == original
+
+
+def test_symbol_only_line_preserved_in_mixed_file():
+    # A symbol-only line inside an otherwise garbled file must come
+    # through byte-identical while the garbled lines are repaired.
+    symbols = "☆※～△ ℃"
+    garbled_line = strict_garble("这一行被弄坏了，需要修好。", "gb18030")
+    if garbled_line is None:
+        garbled_line = strict_garble("这一行被弄坏了，需要修好。", "latin-1")
+    assert garbled_line is not None
+    mixed = symbols + "\n" + garbled_line + "\n"
+    diag = diagnose(mixed.encode("utf-8"))
+    assert diag.state == "mojibake"
+    assert diag.text == symbols + "\n这一行被弄坏了，需要修好。\n"
+
+
 # -- basics --------------------------------------------------------------
 
 def test_empty_input_is_clean():
