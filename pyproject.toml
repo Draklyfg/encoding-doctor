@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "encoding-doctor"
+version = "0.1.0"
+description = "Diagnose and repair Chinese text mojibake: garbled subtitles, novels, CSVs and zip file names, fixed locally."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "encoding-doctor contributors" }]
+keywords = ["mojibake", "encoding", "gbk", "gb18030", "utf-8", "chinese", "cli"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: End Users/Desktop",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Text Processing",
+    "Topic :: Utilities",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/Draklyfg/encoding-doctor"
+Repository = "https://github.com/Draklyfg/encoding-doctor"
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+
+[project.scripts]
+encoding-doctor = "encoding_doctor.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
