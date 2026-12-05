@@ -10,11 +10,16 @@ them as GB18030.
 
 Extracting also sanitizes every path: an archive is untrusted
 input, and entries named ../../evil or /etc/passwd must land
-inside the target folder, never outside it.
+inside the target folder, never outside it. Sanitizing the name
+is not enough on its own — a symlink already sitting in the
+target folder could still redirect a write — so extraction
+resolves every target and checks it against the resolved
+destination before writing anything.
 """
 
 from __future__ import annotations
 
+import re
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -81,37 +86,75 @@ def inspect_archive(path: Path) -> list[EntryName]:
     return entries
 
 
+_DRIVE_PREFIX = re.compile(r"^[A-Za-z]:")
+
+
 def sanitize_relative(name: str) -> str:
     """Turn an entry name into a safe relative path.
 
     Backslashes count as separators too (Windows-made archives use
-    them). Absolute paths, drive letters and .. components are
-    dropped; a name that leaves nothing behind becomes 'unnamed'.
+    them). Absolute paths and .. components are dropped. A drive
+    prefix is stripped from any component that carries one, and
+    the rest of the component is then judged on its own:
+    ``D:escape.txt`` becomes ``escape.txt``, a bare ``C:`` drops
+    away, and ``Z:..`` is dropped like a plain ``..``. A name that
+    leaves nothing behind becomes 'unnamed'.
     """
     parts = []
     for part in name.replace("\\", "/").split("/"):
+        if _DRIVE_PREFIX.match(part):
+            part = part[2:]
         if part in ("", ".", ".."):
             continue
-        if len(part) == 2 and part[1] == ":" and part[0].isalpha():
-            continue  # drive letter
         parts.append(part)
     return "/".join(parts) if parts else "unnamed"
 
 
-def extract_archive(path: Path, dest: Path) -> list[tuple[str, Path]]:
+def _is_dir_entry(entry: EntryName) -> bool:
+    """Is this entry a directory?
+
+    Windows-made archives may end a directory name in a backslash
+    instead of a slash, which ``ZipInfo.is_dir`` does not catch;
+    normalize separators before deciding.
+    """
+    if entry.info.is_dir():
+        return True
+    return entry.final_name.replace("\\", "/").endswith("/")
+
+
+def _is_within(path: Path, root: Path) -> bool:
+    return path == root or root in path.parents
+
+
+def extract_archive(
+    path: Path,
+    dest: Path,
+    skipped: list[str] | None = None,
+) -> list[tuple[str, Path]]:
     """Extract with repaired names. Returns (entry name, written path).
 
     Directory entries create folders; file contents are copied
-    byte for byte. Every written path is inside ``dest``.
+    byte for byte. Every written path is inside ``dest``: each
+    target is resolved before anything is created or written,
+    so a symlink already sitting in ``dest`` cannot redirect a
+    write outside it (and parent folders are only ever created
+    along the resolved, contained path). An entry whose resolved
+    target would escape is skipped; pass a list as ``skipped``
+    to collect the names of the entries that were refused.
     """
     entries = inspect_archive(path)
     dest.mkdir(parents=True, exist_ok=True)
+    root = dest.resolve()
     written: list[tuple[str, Path]] = []
     with zipfile.ZipFile(path) as archive:
         for entry in entries:
             relative = sanitize_relative(entry.final_name)
-            target = dest / relative
-            if entry.info.is_dir() or entry.final_name.endswith("/"):
+            target = (dest / relative).resolve()
+            if not _is_within(target, root):
+                if skipped is not None:
+                    skipped.append(entry.final_name)
+                continue
+            if _is_dir_entry(entry):
                 target.mkdir(parents=True, exist_ok=True)
                 continue
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -137,9 +180,9 @@ def rewrite_archive(path: Path, out_path: Path) -> int:
                                    date_time=entry.info.date_time)
             info.compress_type = entry.info.compress_type
             info.external_attr = entry.info.external_attr
-            if entry.info.is_dir() or entry.final_name.endswith("/"):
-                if not info.filename.endswith("/"):
-                    info.filename += "/"
+            if _is_dir_entry(entry):
+                info.filename = \
+                    entry.final_name.replace("\\", "/").rstrip("/") + "/"
                 dst.writestr(info, b"")
             else:
                 dst.writestr(info, src.read(entry.info))
