@@ -117,6 +117,40 @@ def test_utf8_bom_preserved_and_clean():
     assert diag.had_bom
 
 
+def test_repair_bytes_keeps_bom_on_clean_input():
+    # Byte-faithful in, byte-faithful out: a BOM is part of the
+    # file, not part of the damage, so even an unrepaired clean
+    # file keeps it.
+    data = b"\xef\xbb\xbf" + b"hello"
+    out, diag = repair_bytes(data)
+    assert diag.state == "clean"
+    assert out == data
+    data_cn = b"\xef\xbb\xbf" + "带 BOM 的正常文件。".encode("utf-8")
+    out, diag = repair_bytes(data_cn)
+    assert diag.state == "clean"
+    assert out == data_cn
+
+
+def test_repair_bytes_keeps_bom_on_repaired_input():
+    original = "下载好的小说打开全是乱码，看着就头疼。"
+    garbled = original.encode("gb18030").decode("latin-1")
+    data = b"\xef\xbb\xbf" + garbled.encode("utf-8")
+    out, diag = repair_bytes(data)
+    assert diag.state == "mojibake"
+    assert out == b"\xef\xbb\xbf" + original.encode("utf-8")
+
+
+def test_repair_bytes_utf16_transcode_gets_utf8_bom():
+    original = "这是一个用 UTF-16 保存的文件。"
+    out, diag = repair_bytes(original.encode("utf-16"))
+    assert diag.state == "legacy"
+    assert diag.had_bom
+    assert out == b"\xef\xbb\xbf" + original.encode("utf-8")
+    # No BOM in, no BOM out.
+    out, diag = repair_bytes("纯文本，没有 BOM。".encode("utf-8"))
+    assert not out.startswith(b"\xef\xbb\xbf")
+
+
 # -- clean text is never touched ---------------------------------------
 
 @pytest.mark.parametrize("original", ALL_CLEAN)
