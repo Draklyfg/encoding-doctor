@@ -78,6 +78,30 @@ _FOREIGN_SCRIPTS = (
 )
 
 
+def _has_letter_evidence(text: str) -> bool:
+    """Does this text contain anything a mis-decoding could produce?
+
+    Every real mojibake accident leaves letter-like characters
+    behind: garbled CJK ideographs, kana or hangul from a wrong
+    decode, or the Latin-1 supplement letters (À-ÿ) that GBK bytes
+    turn into when read as Latin-1. A string made only of symbols,
+    digits and punctuation — "☆※～△", "℃～→％" — has no such
+    evidence, so it can never be a repair candidate: the chains
+    would happily re-encode those symbols as GBK byte pairs and
+    "repair" them into Chinese characters that were never there.
+    Pure symbol strings are healthy text and stay byte-identical.
+    """
+    for ch in text:
+        if ch.isalpha():
+            return True
+        # À-ÿ: the mojibake raw material itself. Most are letters
+        # (isalpha above); the range also catches × and ÷, which
+        # show up inside genuine Latin-1 garbling.
+        if 0x00C0 <= ord(ch) <= 0x00FF:
+            return True
+    return False
+
+
 def _dominant_foreign_script(text: str) -> bool:
     foreign = 0
     other_letters = 0
@@ -94,6 +118,8 @@ def _best_repair(text: str, tolerant: bool = False) -> tuple[str, str, float] | 
     """Return (chain, repaired, gain) for the best candidate, if any
     candidate clears the safety bar. ``tolerant`` allows trimming
     orphan bytes next to an already-lost character (see chains.py)."""
+    if not _has_letter_evidence(text):
+        return None
     if _dominant_foreign_script(text):
         return None
     base = scoring.score(text)
@@ -259,6 +285,10 @@ def _repair_with_loss(line: str) -> tuple[str, str | None]:
     Lost spots stay U+FFFD: the damage remains visible instead of
     being silently papered over.
     """
+    if not _has_letter_evidence(line):
+        # Symbols and a stray lost marker, but no letter-like
+        # evidence of an accident: nothing here can be a repair.
+        return line, None
     rebuilt = _repair_line_with_holes(line)
     if rebuilt is not None:
         return rebuilt, "utf8-as-gbk"
