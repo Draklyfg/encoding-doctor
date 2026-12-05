@@ -118,6 +118,70 @@ def test_sanitize_relative_blocks_traversal():
     assert sanitize_relative("../..") == "unnamed"
 
 
+def test_sanitize_relative_strips_drive_prefixes():
+    # Drive-relative components: the prefix is stripped wherever
+    # it appears, and what remains is judged on its own.
+    assert sanitize_relative("D:escape.txt") == "escape.txt"
+    assert sanitize_relative("c:file.txt") == "file.txt"
+    assert sanitize_relative("C:") == "unnamed"
+    assert sanitize_relative("a/Z:../b.txt") == "a/b.txt"
+    assert sanitize_relative("Z:..") == "unnamed"
+    assert sanitize_relative("d:/abs/path.txt") == "abs/path.txt"
+    # A colon that does not lead the component is not a drive prefix.
+    assert sanitize_relative("ab:cd.txt") == "ab:cd.txt"
+
+
+def test_extract_refuses_symlink_escape(tmp_path):
+    # A symlink already sitting in the destination must not be
+    # able to redirect a write outside it.
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    (dest / "link").symlink_to(outside, target_is_directory=True)
+    archive = make_legacy_zip(tmp_path / "link.zip", {
+        b"link/pwned.txt": b"pwned",
+        b"link/deep/nested.txt": b"pwned2",
+        b"link/sub/": b"",
+        b"plain.txt": b"fine",
+    })
+    skipped: list[str] = []
+    written = extract_archive(archive, dest, skipped)
+    assert not (outside / "pwned.txt").exists()
+    assert not (outside / "deep").exists()
+    assert not (outside / "sub").exists()
+    assert skipped == ["link/pwned.txt", "link/deep/nested.txt", "link/sub/"]
+    assert [name for name, _ in written] == ["plain.txt"]
+    assert (dest / "plain.txt").read_bytes() == b"fine"
+
+
+def test_extract_allows_symlink_that_stays_inside(tmp_path):
+    dest = tmp_path / "dest"
+    real = dest / "real"
+    real.mkdir(parents=True)
+    (dest / "alias").symlink_to(real, target_is_directory=True)
+    archive = make_legacy_zip(tmp_path / "in.zip", {b"alias/ok.txt": b"ok"})
+    written = extract_archive(archive, dest)
+    assert (real / "ok.txt").read_bytes() == b"ok"
+    assert len(written) == 1
+
+
+def test_extract_backslash_directory_entries(tmp_path):
+    # Windows-made archives may end directory names in a backslash;
+    # the entry is a folder, not a file, and children land inside it.
+    archive = make_legacy_zip(tmp_path / "win.zip", {
+        b"folder\\": b"",
+        b"folder\\child.txt": b"hi",
+        b"folder\\sub\\deep.txt": b"deep",
+    })
+    dest = tmp_path / "out"
+    written = extract_archive(archive, dest)
+    assert (dest / "folder").is_dir()
+    assert (dest / "folder" / "child.txt").read_bytes() == b"hi"
+    assert (dest / "folder" / "sub" / "deep.txt").read_bytes() == b"deep"
+    assert len(written) == 2
+
+
 def test_extract_cannot_escape_destination(tmp_path):
     archive = make_legacy_zip(tmp_path / "evil.zip", {
         b"../../evil.txt": b"pwned",
@@ -161,6 +225,32 @@ def test_cli_not_a_zip(tmp_path, capsys):
     bogus.write_bytes(b"this is not a zip file at all")
     assert main(["zipfix", str(bogus)]) == 2
     assert "Traceback" not in capsys.readouterr().err
+
+
+def test_cli_extract_dest_is_a_file(tmp_path, capsys):
+    archive = gbk_zip(tmp_path)
+    dest = tmp_path / "afile"
+    dest.write_bytes(b"keep me")
+    assert main(["zipfix", str(archive), "--extract", str(dest)]) == 2
+    captured = capsys.readouterr()
+    assert "Traceback" not in captured.err
+    assert captured.err != ""
+    assert dest.read_bytes() == b"keep me"
+
+
+def test_cli_extract_reports_symlink_skips(tmp_path, capsys):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    (dest / "link").symlink_to(outside, target_is_directory=True)
+    archive = make_legacy_zip(tmp_path / "link.zip",
+                              {b"link/pwned.txt": b"x"})
+    assert main(["zipfix", str(archive), "--extract", str(dest)]) == 0
+    captured = capsys.readouterr()
+    assert "skipped" in captured.err
+    assert "pwned.txt" in captured.err
+    assert not (outside / "pwned.txt").exists()
 
 
 def test_cli_rewrite_refuses_to_clobber(tmp_path, capsys):
