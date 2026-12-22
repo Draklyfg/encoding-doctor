@@ -304,3 +304,26 @@ def test_lossy_subtitle_regression_no_invented_chars():
     assert "天气" in diag.text
     assert "走走" in diag.text
     assert "葩" not in diag.text and "耨" not in diag.text
+
+
+# -- regressions: long lines, ruined UTF-8 bytes ----------------------
+
+def test_very_long_garbled_line_does_not_crash():
+    clean = "今天天气很好，我们出去走走，顺便买点东西。" * 80 + "\n"
+    garbled = tolerant_garble(clean, "gb18030")
+    garbled = garbled[:500] + "�" + garbled[501:]
+    diag = diagnose(garbled.encode("utf-8"))  # no RecursionError
+    assert diag.state in ("mojibake", "damaged", "uncertain")
+
+
+def test_utf8_with_one_ruined_byte_is_damaged_not_unreadable():
+    for data in (
+        b"hello world, this is a plain english file with "
+        b"one bad byte \xff in it, and plenty of text.\n",
+        "今天天气很好，我们出去走走，顺便买点东西。".encode("utf-8")
+        + b"\xff\n",
+    ):
+        diag = diagnose(data)
+        assert diag.state == "damaged"
+        assert diag.encoding_in == "utf-8"
+        assert diag.lost_chars == 1
