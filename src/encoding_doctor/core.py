@@ -211,60 +211,76 @@ def _repair_line_with_holes(line: str) -> str | None:
     if n == 0 or stream.count(None) > 60:
         return None
 
-    best: list[tuple[float, str] | None] = [None]
-    budget = [20000]
-
-    def rec(i: int, acc: list[str], det_score: float) -> None:
-        if budget[0] <= 0:
-            return
-        budget[0] -= 1
-        if i >= n:
-            if best[0] is None or det_score > best[0][0]:
-                best[0] = (det_score, "".join(acc))
-            return
+    # Dynamic programming over stream positions, not recursion: a
+    # novel paragraph is one very long line, and a recursive parse
+    # blew the interpreter stack (RecursionError, traceback and
+    # all) on lines past roughly a thousand characters. Each state
+    # keeps its best score and how it was reached; the winning
+    # parse is walked back at the end.
+    unreachable = float("-inf")
+    best_score = [unreachable] * (n + 1)
+    best_score[0] = 0.0
+    came_from: list[tuple[int, str] | None] = [None] * (n + 1)
+    for i in range(n):
+        if best_score[i] == unreachable:
+            continue
         b = stream[i]
         if b is not None and b < 0x80:
-            rec(i + 1, acc + [chr(b)], det_score + scoring.char_weight(chr(b)))
-            return
-        if b is None:
-            lengths = (1, 2, 3, 4)
-        elif 0xC2 <= b <= 0xDF:
-            lengths = (2,)
-        elif 0xE0 <= b <= 0xEF:
-            lengths = (3,)
-        elif 0xF0 <= b <= 0xF4:
-            lengths = (4,)
+            transitions = [(1, chr(b), scoring.char_weight(chr(b)))]
         else:
-            return
-        for length in lengths:
-            if i + length > n:
-                continue
-            chunk = stream[i:i + length]
-            if length == 1:
-                # A hole standing alone: an ASCII byte was lost.
-                rec(i + 1, acc + ["\ufffd"], det_score - 10.0)
-                continue
-            if any(cb is not None and not 0x80 <= cb <= 0xBF
-                   for cb in chunk[1:]):
-                continue
-            if all(cb is not None for cb in chunk):
-                try:
-                    ch = bytes(chunk).decode("utf-8")  # type: ignore[arg-type]
-                except UnicodeDecodeError:
-                    continue
-                if len(ch) != 1:
-                    continue
-                rec(i + length, acc + [ch],
-                    det_score + scoring.char_weight(ch))
+            if b is None:
+                lengths = (1, 2, 3, 4)
+            elif 0xC2 <= b <= 0xDF:
+                lengths = (2,)
+            elif 0xE0 <= b <= 0xEF:
+                lengths = (3,)
+            elif 0xF0 <= b <= 0xF4:
+                lengths = (4,)
             else:
-                # The character straddling a hole is unknowable; mark
-                # it lost, but stay in sync so the rest parses.
-                rec(i + length, acc + ["\ufffd"], det_score - 10.0)
-
-    rec(0, [], 0.0)
-    if best[0] is None:
+                continue
+            transitions = []
+            for length in lengths:
+                if i + length > n:
+                    continue
+                chunk = stream[i:i + length]
+                if length == 1:
+                    # A hole standing alone: an ASCII byte was lost.
+                    transitions.append((1, "\ufffd", -10.0))
+                    continue
+                if any(cb is not None and not 0x80 <= cb <= 0xBF
+                       for cb in chunk[1:]):
+                    continue
+                if all(cb is not None for cb in chunk):
+                    try:
+                        ch = bytes(chunk).decode("utf-8")  # type: ignore[arg-type]
+                    except UnicodeDecodeError:
+                        continue
+                    if len(ch) != 1:
+                        continue
+                    transitions.append(
+                        (length, ch, scoring.char_weight(ch)))
+                else:
+                    # The character straddling a hole is unknowable;
+                    # mark it lost, but stay in sync so the rest
+                    # parses.
+                    transitions.append((length, "\ufffd", -10.0))
+        for length, ch, weight in transitions:
+            j = i + length
+            value = best_score[i] + weight
+            if value > best_score[j]:
+                best_score[j] = value
+                came_from[j] = (i, ch)
+    if best_score[n] == unreachable:
         return None
-    repaired = best[0][1]
+    pieces: list[str] = []
+    pos = n
+    while pos > 0:
+        step = came_from[pos]
+        if step is None:  # pragma: no cover - unreachable by construction
+            return None
+        pieces.append(step[1])
+        pos = step[0]
+    repaired = "".join(reversed(pieces))
     if repaired == normalized:
         return None
     if scoring.common_cjk_count(repaired.replace("\ufffd", "")) < 2:
@@ -387,6 +403,27 @@ def _diagnose_text(text: str, encoding_in: str, had_bom: bool) -> Diagnosis:
     return diag
 
 
+def _utf8_salvage(data: bytes) -> Diagnosis | None:
+    """UTF-8 with a couple of ruined bytes, if that is what this is.
+
+    The surviving text has to look like real text on its own: the
+    average score cannot be the test, because plain English tops
+    out at 1.0 and a single lost character would drag any English
+    file under the bar. Score the survivors, count the holes.
+    """
+    salvaged = data.decode("utf-8", errors="replace")
+    lost = salvaged.count("\ufffd")
+    survivors = salvaged.replace("\ufffd", "")
+    if lost == 0 or lost > 2 or len(survivors.strip()) < 10:
+        return None
+    if scoring.score(survivors) < 0.9:
+        return None
+    return Diagnosis(state="damaged", encoding_in="utf-8",
+                     text=salvaged, lost_chars=lost,
+                     notes=["a few bytes are not valid UTF-8; the "
+                            "characters they belonged to are lost"])
+
+
 def _diagnose_legacy(data: bytes) -> Diagnosis:
     """Bytes are not valid UTF-8: try the legacy Chinese encodings."""
     attempts: list[tuple[str, str, float]] = []
@@ -407,6 +444,11 @@ def _diagnose_legacy(data: bytes) -> Diagnosis:
                              lost_chars=salvaged.count("\ufffd"),
                              notes=["a few bytes did not decode; the "
                                     "characters they belonged to are lost"])
+        # A UTF-8 file with one 0xFF byte lands here too: neither
+        # legacy codec decodes it, but it is not unreadable either.
+        utf8 = _utf8_salvage(data)
+        if utf8 is not None:
+            return utf8
         return Diagnosis(state="damaged", encoding_in="unknown",
                          notes=["not valid UTF-8, GB18030 or Big5"])
     attempts.sort(key=lambda item: item[2], reverse=True)
@@ -420,12 +462,10 @@ def _diagnose_legacy(data: bytes) -> Diagnosis:
             (ln.strip()[:60] for ln in _split_lines(text) if ln.strip()), "")
         return diag
     # Maybe it is UTF-8 with a few ruined bytes.
+    utf8 = _utf8_salvage(data)
+    if utf8 is not None:
+        return utf8
     salvaged = data.decode("utf-8", errors="replace")
-    if salvaged.count("\ufffd") <= 2 and scoring.score(salvaged) >= 1.0:
-        return Diagnosis(state="damaged", encoding_in="utf-8",
-                         text=salvaged,
-                         notes=["a few bytes are not valid UTF-8; the "
-                                "characters they belonged to are lost"])
     return Diagnosis(state="uncertain", encoding_in="unknown",
                      text=salvaged,
                      notes=["not valid UTF-8, and no legacy encoding "
