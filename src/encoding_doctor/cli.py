@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import stat
 import sys
 from pathlib import Path
 
@@ -151,6 +152,11 @@ MESSAGES = {
             "error: the rewritten archive would overwrite the "
             "original. Choose a different --rewrite path."
         ),
+        "zip_unsupported": (
+            "error: {path} contains entries this tool cannot read "
+            "(encrypted, or compressed with a method it does not "
+            "support). Nothing more was written."
+        ),
     },
     "zh": {
         "no_such_file": "错误：文件不存在：{path}",
@@ -213,6 +219,7 @@ MESSAGES = {
         "zip_skipped": "警告：跳过了 {name}——它会写到目标文件夹外面。",
         "zip_rewrote": "已写入 {path}，修好了 {count} 个文件名",
         "zip_rewrite_same": "错误：新压缩包会覆盖原包。给 --rewrite 换一个路径。",
+        "zip_unsupported": "错误：{path} 里有这个工具读不了的条目（加密的，或者用了它不支持的压缩方法）。没有再写入任何内容。",
     },
 }
 
@@ -255,34 +262,35 @@ def _display(sample: str, limit: int = 60) -> str:
     return text
 
 
-def _report(diag: Diagnosis, name: str, msg: dict, lang: str) -> None:
+def _report(diag: Diagnosis, name: str, msg: dict, lang: str,
+            stream=None) -> None:
     if diag.state == "clean":
-        print(msg["state_clean"].format(name=name))
+        print(msg["state_clean"].format(name=name), file=stream)
         return
     if diag.state == "mojibake":
         print(msg["state_mojibake"].format(
-            name=name, cause=_explain_chain(diag.chain, lang)))
+            name=name, cause=_explain_chain(diag.chain, lang)), file=stream)
     elif diag.state == "legacy":
         print(msg["state_legacy"].format(
-            name=name, cause=_explain_chain(diag.chain, lang)))
+            name=name, cause=_explain_chain(diag.chain, lang)), file=stream)
     elif diag.state == "damaged":
-        print(msg["state_damaged"].format(name=name, lost=diag.lost_chars))
+        print(msg["state_damaged"].format(name=name, lost=diag.lost_chars), file=stream)
         if diag.chain:
             print(msg["caused_by"].format(
-                cause=_explain_chain(diag.chain, lang)))
-        print(msg["damaged_note"])
+                cause=_explain_chain(diag.chain, lang)), file=stream)
+        print(msg["damaged_note"], file=stream)
     else:  # uncertain
-        print(msg["state_uncertain"].format(name=name))
+        print(msg["state_uncertain"].format(name=name), file=stream)
         return
     if diag.lines_total > 1:
         print(msg["lines_changed"].format(
-            changed=diag.lines_changed, total=diag.lines_total))
+            changed=diag.lines_changed, total=diag.lines_total), file=stream)
     if diag.state == "legacy" and diag.sample_after:
         print(msg["content_starts"].format(
-            sample=_display(diag.sample_after)))
+            sample=_display(diag.sample_after)), file=stream)
     elif diag.sample_before or diag.sample_after:
-        print(msg["before"].format(sample=_display(diag.sample_before)))
-        print(msg["after"].format(sample=_display(diag.sample_after)))
+        print(msg["before"].format(sample=_display(diag.sample_before)), file=stream)
+        print(msg["after"].format(sample=_display(diag.sample_after)), file=stream)
 
 
 def _read_input(path_arg: str, msg: dict) -> tuple[bytes, str] | None:
@@ -333,10 +341,24 @@ def _default_output(input_path: Path) -> Path:
 def _next_backup(path: Path) -> Path:
     candidate = path.with_name(path.name + ".bak")
     counter = 1
-    while candidate.exists():
+    # A dangling symlink "does not exist" but writing to it would
+    # follow it and create whatever it points at, somewhere else
+    # entirely. It counts as taken, like any other backup name.
+    while candidate.exists() or candidate.is_symlink():
         candidate = path.with_name(f"{path.name}.bak{counter}")
         counter += 1
     return candidate
+
+
+def _same_file(a: Path, b: Path) -> bool:
+    """Would writing to ``b`` overwrite ``a``? Covers hard links,
+    which resolve() cannot see: two names, one file."""
+    if a.resolve() == b.resolve():
+        return True
+    try:
+        return a.exists() and b.exists() and os.path.samefile(a, b)
+    except OSError:
+        return False
 
 
 def _cmd_fix(args: argparse.Namespace, msg: dict, lang: str) -> int:
@@ -362,6 +384,27 @@ def _cmd_fix(args: argparse.Namespace, msg: dict, lang: str) -> int:
         print(msg[key].format(path=name), file=sys.stderr)
         return 2
 
+    if name == "-":
+        # Standard output is the repaired text and nothing else:
+        # the report goes to standard error, and when there is
+        # nothing to repair the input passes through unchanged, so
+        # a pipeline never loses the file or gains a report in the
+        # middle of it.
+        if diag.state == "clean":
+            sys.stdout.buffer.write(data)
+            print(msg["already_fine"].format(name=name),
+                  file=sys.stderr)
+            return 0
+        if diag.state == "uncertain" or not diag.changed:
+            sys.stdout.buffer.write(data)
+            print(msg["uncertain_no_fix"].format(name=name),
+                  file=sys.stderr)
+            return 1
+        _report(diag, name, msg, lang, stream=sys.stderr)
+        sys.stdout.buffer.write(repaired)
+        print(msg["wrote_stdout"], file=sys.stderr)
+        return 0
+
     if diag.state == "clean":
         print(msg["already_fine"].format(name=name))
         return 0
@@ -370,10 +413,6 @@ def _cmd_fix(args: argparse.Namespace, msg: dict, lang: str) -> int:
         return 1
 
     _report(diag, name, msg, lang)
-    if name == "-":
-        sys.stdout.buffer.write(repaired)
-        print(msg["wrote_stdout"], file=sys.stderr)
-        return 0
 
     input_path = Path(name)
     if args.in_place:
@@ -382,18 +421,30 @@ def _cmd_fix(args: argparse.Namespace, msg: dict, lang: str) -> int:
         output_path = Path(args.output)
     else:
         output_path = _default_output(input_path)
-    if output_path.resolve() == input_path.resolve() and not args.in_place:
+    if _same_file(input_path, output_path) and not args.in_place:
         print(msg["same_io"], file=sys.stderr)
         return 2
-    if output_path.exists() and not args.in_place and not args.force:
+    if (output_path.exists() or output_path.is_symlink()) \
+            and not args.in_place and not args.force:
+        # A dangling symlink counts as existing: writing through
+        # it would create its target, wherever that points.
         print(msg["output_exists"].format(path=output_path), file=sys.stderr)
         return 2
     try:
+        # The backup and a freshly created output carry the same
+        # content as the original, so they keep its permissions:
+        # repairing a private file must not publish a readable
+        # copy of it next to it.
+        mode = stat.S_IMODE(input_path.stat().st_mode)
         if args.in_place:
             backup = _next_backup(input_path)
             backup.write_bytes(data)
+            backup.chmod(mode)
             print(msg["backup"].format(path=backup))
+        output_is_new = not output_path.exists()
         output_path.write_bytes(repaired)
+        if output_is_new and not args.in_place:
+            output_path.chmod(mode)
     except OSError as exc:
         print(msg["write_failed"].format(
             path=output_path, reason=exc.strerror or exc), file=sys.stderr)
@@ -413,7 +464,7 @@ def _cmd_zipfix(args: argparse.Namespace, msg: dict, lang: str) -> int:
         return 2
     try:
         entries = zipfix.inspect_archive(path)
-    except (_zipfile.BadZipFile, OSError) as exc:
+    except (_zipfile.BadZipFile, _zipfile.LargeZipFile, OSError) as exc:
         reason = exc.strerror if isinstance(exc, OSError) and exc.strerror else None
         if reason:
             print(msg["read_failed"].format(path=path, reason=reason),
@@ -429,6 +480,12 @@ def _cmd_zipfix(args: argparse.Namespace, msg: dict, lang: str) -> int:
         skipped: list[str] = []
         try:
             written = zipfix.extract_archive(path, dest, skipped)
+        except (RuntimeError, NotImplementedError):
+            # Encrypted entries and compression methods zipfile
+            # does not implement raise these, not BadZipFile.
+            print(msg["zip_unsupported"].format(path=path),
+                  file=sys.stderr)
+            return 2
         except _zipfile.BadZipFile:
             print(msg["not_a_zip"].format(path=path), file=sys.stderr)
             return 2
@@ -443,15 +500,19 @@ def _cmd_zipfix(args: argparse.Namespace, msg: dict, lang: str) -> int:
         acted = True
     if args.rewrite:
         out_path = Path(args.rewrite)
-        if out_path.resolve() == path.resolve():
+        if _same_file(path, out_path):
             print(msg["zip_rewrite_same"], file=sys.stderr)
             return 2
-        if out_path.exists() and not args.force:
+        if (out_path.exists() or out_path.is_symlink()) and not args.force:
             print(msg["output_exists"].format(path=out_path),
                   file=sys.stderr)
             return 2
         try:
             changed = zipfix.rewrite_archive(path, out_path)
+        except (RuntimeError, NotImplementedError):
+            print(msg["zip_unsupported"].format(path=path),
+                  file=sys.stderr)
+            return 2
         except _zipfile.BadZipFile:
             print(msg["not_a_zip"].format(path=path), file=sys.stderr)
             return 2
@@ -534,12 +595,24 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     lang = _detect_lang(args.lang)
     msg = MESSAGES[lang]
-    if args.command == "check":
-        return _cmd_check(args, msg, lang)
-    if args.command == "fix":
-        return _cmd_fix(args, msg, lang)
-    if args.command == "zipfix":
-        return _cmd_zipfix(args, msg, lang)
+    try:
+        if args.command == "check":
+            return _cmd_check(args, msg, lang)
+        if args.command == "fix":
+            return _cmd_fix(args, msg, lang)
+        if args.command == "zipfix":
+            return _cmd_zipfix(args, msg, lang)
+    except BrokenPipeError:
+        # The reader at the other end of the pipe went away
+        # (`fix - | head`). That is not an error worth a
+        # traceback; point stdout at /dev/null so the interpreter
+        # shutdown flush stays quiet too, and exit nonzero.
+        try:
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(devnull, sys.stdout.fileno())
+        except OSError:
+            pass
+        return 1
     parser.error(f"unknown command: {args.command}")
     return 2
 
