@@ -260,3 +260,36 @@ def test_cli_rewrite_refuses_to_clobber(tmp_path, capsys):
     assert main(["zipfix", str(archive), "--rewrite", str(existing)]) == 2
     assert existing.read_bytes() == b"keep me"
     assert main(["zipfix", str(archive), "--rewrite", str(archive)]) == 2
+
+
+def test_repair_name_leaves_cp437_european_names_alone():
+    # ñ is byte 0xA4 in cp437; paired with the next letter it forms a
+    # common Chinese character, but one ideograph in a Latin word is
+    # an accident, not mojibake.
+    for name in ("señor.txt", "piñata.txt", "jalapeño.txt"):
+        assert repair_name(name, 0) is None
+    shown = "书.txt".encode("gbk").decode("cp437")
+    assert repair_name(shown, 0) == "书.txt"
+
+
+def test_unsupported_compression_is_a_plain_error(tmp_path, capsys):
+    # Hand-pack one entry claiming PPMd (method 98), which zipfile
+    # cannot read: extraction must fail plainly, not traceback.
+    name = b"a.txt"
+    data = b"junk"
+    crc = zlib.crc32(b"hello")
+    local = struct.pack("<IHHHHHIIIHH", 0x04034B50, 20, 0, 98, 0, 0,
+                        crc, len(data), 5, len(name), 0) + name + data
+    central = struct.pack(
+        "<IHHHHHHIIIHHHHHII", 0x02014B50, 20, 20, 0, 98, 0, 0,
+        crc, len(data), 5, len(name), 0, 0, 0, 0, 0, 0) + name
+    end = struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, 1, 1,
+                      len(central), len(local), 0)
+    archive = tmp_path / "ppmd.zip"
+    archive.write_bytes(local + central + end)
+    dest = tmp_path / "out"
+    rc = main(["zipfix", str(archive), "--extract", str(dest)])
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert "cannot read" in err
+    assert "Traceback" not in err
