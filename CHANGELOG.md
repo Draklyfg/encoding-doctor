@@ -6,6 +6,46 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/).
 
+## [0.1.2] - 2026-12-21
+
+### Fixed
+
+- Packaging metadata moved to the current SPDX license form
+  before setuptools drops the old table form in February 2027.
+- `fix -` mixed its report into standard output, so the documented
+  pipeline wrote the report into the repaired file; with clean
+  input the original text was lost entirely. The report now goes
+  to standard error, and clean or undecidable input passes through
+  unchanged.
+- A very long garbled line (a novel paragraph on one line, say)
+  crashed with a RecursionError traceback. The byte reconstruction
+  is now iterative.
+- A UTF-8 file with one or two ruined bytes was reported as
+  unreadable instead of damaged, with the lost-character count
+  wrong. It is now salvaged and the holes are counted honestly,
+  for English text too.
+- A dangling symlink at the backup or output path was followed,
+  creating whatever it pointed at. It now counts as taken: the
+  backup moves to the next numbered name, an explicit output is
+  refused. The same applies to `zipfix --rewrite`.
+- Writing the repaired copy over a hard link to the input
+  overwrote the original with no backup. Same-file checks now see
+  hard links, not just resolved paths.
+- Repairing a private (0600) file produced a group-readable backup
+  and copy. Both now keep the original's permissions.
+- Archives with encrypted entries or compression methods the tool
+  cannot read (PPMd, for example) crashed `zipfix --extract` and
+  `--rewrite` with a traceback. They now get a plain bilingual
+  error. Extraction and rewriting also stream entries instead of
+  holding each one in memory.
+- Closing the pipe early (`fix - | head`) ended in a traceback and
+  exit code 120. It now exits quietly with code 1.
+- cp437 zip names like `señor.txt` were "repaired" into Chinese:
+  the ñ byte pairs with the next letter into a common character.
+  A single ideograph inside a mostly Latin name no longer counts
+  as mojibake evidence; real one-character Chinese names still
+  repair.
+
 ## [0.1.1] - 2026-12-05
 
 ### Fixed
