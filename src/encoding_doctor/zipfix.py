@@ -20,6 +20,7 @@ destination before writing anything.
 from __future__ import annotations
 
 import re
+import shutil
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -63,6 +64,18 @@ def repair_name(shown_name: str, flag_bits: int) -> str | None:
             continue
         if scoring.cjk_count(decoded) < 1:
             continue
+        if scoring.cjk_count(decoded) == 1:
+            # One ideograph is weak evidence: a cp437 name like
+            # "señor.txt" (ñ is byte 0xA4, which pairs with the
+            # following "o" into a perfectly common character)
+            # decodes to "se寸r.txt" and scores well on its ASCII.
+            # A real one-character Chinese name has little Latin
+            # text around it in the stem; a European name is mostly
+            # Latin letters with one accident in the middle.
+            stem = decoded.rsplit(".", 1)[0] if "." in decoded else decoded
+            latin = sum(1 for ch in stem if ch.isascii() and ch.isalpha())
+            if latin > 2:
+                continue
         if any(ord(ch) < 0x20 for ch in decoded):
             continue
         value = scoring.score(decoded)
@@ -158,7 +171,12 @@ def extract_archive(
                 target.mkdir(parents=True, exist_ok=True)
                 continue
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(archive.read(entry.info))
+            # Streamed, not read whole: a small archive can expand
+            # to gigabytes, and holding one entry in memory to
+            # write it back out is how that becomes a crash.
+            with archive.open(entry.info) as src, \
+                    target.open("wb") as dst:
+                shutil.copyfileobj(src, dst)
             written.append((entry.final_name, target))
     return written
 
@@ -185,5 +203,7 @@ def rewrite_archive(path: Path, out_path: Path) -> int:
                     entry.final_name.replace("\\", "/").rstrip("/") + "/"
                 dst.writestr(info, b"")
             else:
-                dst.writestr(info, src.read(entry.info))
+                with src.open(entry.info) as fin, \
+                        dst.open(info, "w") as fout:
+                    shutil.copyfileobj(fin, fout)
     return changed
